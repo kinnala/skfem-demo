@@ -685,7 +685,7 @@ async function handle(msg) {
      ?src=<source>    script to open: "owner/repo@ref:path/file.py" or a github.com URL
    ===================================================================== */
 const params = new URLSearchParams(location.search);
-const PYODIDE_URL = params.get('pyodide') || 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
+const PYODIDE_URL = params.get('pyodide') || 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 const SKFEM_SPEC = params.get('skfem') || 'github:kinnala/scikit-fem@master';
 const DEFAULT_SOURCE = 'kinnala/scikit-fem/docs/examples';
 const PY_HOME = '/home/pyodide', PY_SITE = PY_HOME + '/site', PY_WORK = PY_HOME + '/work';
