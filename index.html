@@ -618,7 +618,8 @@ async function handle(msg) {
   try {
     if (msg.cmd === 'init') {
       post({ type: 'progress', text: 'Loading Pyodide runtime…', frac: 0.05 });
-      importScripts(msg.indexURL + 'pyodide.js');
+      // module worker: Pyodide 314+ no longer runs in classic workers (importScripts)
+      const { loadPyodide } = await import(msg.indexURL + 'pyodide.mjs');
       pyodide = await loadPyodide({ indexURL: msg.indexURL });
       pyodide.setStdout({ batched: (s) => post({ type: 'stdout', text: s }) });
       pyodide.setStderr({ batched: (s) => post({ type: 'stderr', text: s }) });
@@ -684,7 +685,7 @@ async function handle(msg) {
      ?src=<source>    script to open: "owner/repo@ref:path/file.py" or a github.com URL
    ===================================================================== */
 const params = new URLSearchParams(location.search);
-const PYODIDE_URL = params.get('pyodide') || 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
+const PYODIDE_URL = params.get('pyodide') || 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 const SKFEM_SPEC = params.get('skfem') || 'github:kinnala/scikit-fem@master';
 const DEFAULT_SOURCE = 'kinnala/scikit-fem/docs/examples';
 const PY_HOME = '/home/pyodide', PY_SITE = PY_HOME + '/site', PY_WORK = PY_HOME + '/work';
@@ -1255,7 +1256,7 @@ function bootError(text) {
 function startWorker() {
   ready = false; installed = false;
   const blob = new Blob([$('worker-src').textContent], { type: 'text/javascript' });
-  const w = worker = new Worker(URL.createObjectURL(blob));
+  const w = worker = new Worker(URL.createObjectURL(blob), { type: 'module' });
   w.onmessage = onWorkerMessage;
   w.onerror = (e) => { setStatus('error', 'Worker error'); log(String(e.message || e), 'err'); };
   setStatus('loading', 'Starting Pyodide…');
