@@ -26,7 +26,7 @@ URL parameters:
 | --- | --- |
 | `src` | Script to open, e.g. `?src=kinnala/scikit-fem:docs/examples/ex01.py` |
 | `skfem` | scikit-fem to install: `github:owner/repo@ref` (default `github:kinnala/scikit-fem@master`) or anything `micropip` accepts, e.g. a wheel URL |
-| `pyodide` | URL of the Pyodide distribution |
+| `pyodide` | URL of the Pyodide distribution, e.g. `https://cdn.jsdelivr.net/pyodide/v314.0.8/full/` for Python 3.14 (wheels tagged `pyemscripten_2026_0`) |
 
 Listing a repository uses the GitHub REST API without login, which allows 60
 requests per hour per IP address.
