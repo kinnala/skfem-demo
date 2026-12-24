@@ -21,8 +21,8 @@ in the browser via Pyodide: a script editor on the left, the solution on the rig
   `github.com` link.  The default is `kinnala/scikit-fem/docs/examples`.
 - **Upload mesh.**  Uploaded files (or files dropped on the script pane) are
   placed in the working directory of the script, so that
-  `Mesh.load('name.msh')` reads them; they are kept in the browser between
-  visits.
+  `Mesh.load_gmsh('name.msh')` reads them (`Mesh.load_vtk` for `.vtk` and `.vtu`);
+  they are kept in the browser between visits.
 
 URL parameters:
 
