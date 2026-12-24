@@ -12,6 +12,10 @@ in the browser via Pyodide: a script editor on the left, the solution on the rig
   every mesh in the script's namespace together with the arrays that fit one of
   its bases.  A plot the script displays itself, e.g.
   `basis.plot(u, 'web').show()`, opens in the viewer pane as well.
+- **Prompt.**  After a run, the `>>>` line below the output evaluates Python in the
+  namespace of the script, e.g. `u.max()`.  Enter runs the input, Shift+Enter adds a
+  line, and the up and down arrows recall earlier input.  New or changed meshes and
+  arrays appear in the viewer; running the script again starts from a clean namespace.
 - **Open from GitHub.**  Load a script from any public repository: enter
   `owner/repo`, `owner/repo/folder`, `owner/repo@branch:path/file.py` or paste a
   `github.com` link.  The default is `kinnala/scikit-fem/docs/examples`.
