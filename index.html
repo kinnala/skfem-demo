@@ -298,10 +298,10 @@ input[type="text"], input[type="search"] {
     </div>
     <div class="files" id="files">
       <b>Files</b>
-      <button id="uploadBtn" class="btn small" title="Upload mesh files (Gmsh .msh, .vtk, .vtu, .xdmf, .inp, … anything meshio reads); also drop files here">Upload mesh…</button>
+      <button id="uploadBtn" class="btn small" title="Upload mesh files (Gmsh .msh, or VTK .vtk and .vtu); also drop files here">Upload mesh…</button>
       <input id="fileInput" type="file" multiple hidden>
       <span id="fileChips" style="display:contents"></span>
-      <span id="filesHint">Uploaded files can be read by the script, e.g. <code style="font:11.5px var(--font-code);color:var(--ink)">Mesh.load('name.msh')</code></span>
+      <span id="filesHint">Uploaded files can be read by the script, e.g. <code style="font:11.5px var(--font-code);color:var(--ink)">Mesh.load_gmsh('name.msh')</code></span>
     </div>
     <div class="console-wrap">
       <div class="pane-head"><b>Output</b><span class="spacer"></span><button id="clearBtn" class="btn small">Clear</button></div>
@@ -714,11 +714,9 @@ function writeFiles(files) {
   }
 }
 
-// packages of the Pyodide distribution that the code imports (sympy, …);
-// meshio needs h5py for some mesh formats
+// packages of the Pyodide distribution that the code imports (sympy, …)
 async function loadImports(src) {
   try {
-    if (/\.(xdmf|xmf|h5|h5m|med|cgns)\b/i.test(src)) src += '\nimport h5py';
     await pyodide.loadPackagesFromImports(src, {
       messageCallback: (s) => { if (/^Loading /.test(s)) post({ type: 'note', text: s }); },
     });
@@ -747,10 +745,6 @@ async function handle(msg) {
       } else {
         await micropip.install(msg.spec);
       }
-      let meshio = true;
-      post({ type: 'progress', text: 'Installing meshio…', frac: 0.9 });
-      try { await micropip.install('meshio'); }
-      catch (e) { meshio = false; post({ type: 'stderr', text: 'meshio could not be installed; Mesh.load is unavailable (' + String(e.message || e).split('\n').pop() + ')' }); }
       pyodide.FS.writeFile('/home/pyodide/viz_helper.py', msg.helper);
       pyodide.runPython('import sys\nif "/home/pyodide" not in sys.path: sys.path.insert(0, "/home/pyodide")');
       try { vh = pyodide.pyimport('viz_helper'); }
@@ -760,7 +754,7 @@ async function handle(msg) {
       }
       const viewer = pyodide.runPython('from skfem.visuals.web import viewer_js\nviewer_js()');
       const ver = pyodide.runPython('import skfem, numpy, scipy, sys\n"scikit-fem %s · NumPy %s · SciPy %s · Python %d.%d" % (skfem.__version__, numpy.__version__, scipy.__version__, *sys.version_info[:2])');
-      post({ type: 'ready', version: ver, pyodide: pyodide.version, viewer, meshio });
+      post({ type: 'ready', version: ver, pyodide: pyodide.version, viewer });
     } else if (msg.cmd === 'files') {
       writeFiles(msg.files);
       post({ type: 'done', id: msg.id });
@@ -1213,7 +1207,7 @@ srcDlg.addEventListener('click', (e) => { if (e.target === srcDlg) srcDlg.close(
 const meshSel = $('meshSel');
 const uploads = new Map();   // name -> Uint8Array; written to the Python working directory
 const pyStr = (s) => "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
-const loadCode = (name) => `Mesh.load(${pyStr(name)})`;
+const loadCode = (name) => `Mesh.${/\.vt[ku]$/i.test(name) ? 'load_vtk' : 'load_gmsh'}(${pyStr(name)})`;
 
 function fillMeshSelect() {
   meshSel.innerHTML = '';
