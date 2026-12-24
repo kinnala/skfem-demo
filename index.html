@@ -163,6 +163,18 @@ main {
 .console .err { color: var(--bad); }
 .console .info { color: var(--muted); }
 .console .ok { color: var(--ok); }
+.console .in { color: var(--accent); }
+.repl {
+  flex: none; display: flex; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line);
+  background: var(--panel-2); font: 12px/1.5 var(--font-code); cursor: text;
+}
+.repl:focus-within { box-shadow: inset 2px 0 0 var(--accent); }
+.repl span { color: var(--accent); user-select: none; }
+.repl textarea {
+  flex: 1; min-width: 0; height: 18px; max-height: 126px; margin: 0; padding: 0; border: 0; outline: none; resize: none;
+  background: none; color: inherit; font: inherit; tab-size: 4;
+}
+.repl textarea::placeholder { color: var(--muted); }
 
 /* ---------- script source + files ---------- */
 .src-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--font-code); font-size: 11.5px; }
@@ -294,6 +306,7 @@ input[type="text"], input[type="search"] {
     <div class="console-wrap">
       <div class="pane-head"><b>Output</b><span class="spacer"></span><button id="clearBtn" class="btn small">Clear</button></div>
       <pre id="console" class="console" aria-live="polite"></pre>
+      <label class="repl" id="repl" hidden><span aria-hidden="true">&gt;&gt;&gt;</span><textarea id="replInput" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Python prompt" title="Enter runs, Shift+Enter adds a line, ↑/↓ recall earlier input" placeholder="use the variables of the script, e.g. u.max()"></textarea></label>
     </div>
   </section>
   <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize panes" tabindex="0"></div>
@@ -374,8 +387,11 @@ print(f"max u = {u.max():.6f}")
 # Helper that runs inside Pyodide next to the user's script.
 # _viz_run(code)          -> JSON: the meshes found in the namespace and the arrays plottable on each,
 #                            plus the web plots the script itself displayed with .show()
+# _viz_complete(code)     -> False if the prompt should ask for more lines
+# _viz_repl(code)         -> like _viz_run, for prompt input run in the namespace of the last script;
+#                            items is None if there is nothing new to plot
 # _viz_payload(i, nrefs)  -> JSON for SkfemViewer.mount (skfem.visuals.web.plot(...).to_json())
-import os, sys, json, time, traceback, linecache
+import os, sys, ast, json, time, zlib, codeop, builtins, traceback, linecache
 import numpy as np
 import skfem
 from skfem import Mesh, CellBasis, FacetBasis
@@ -390,18 +406,38 @@ except ImportError:
 WORKDIR = '/home/pyodide/work'      # uploaded files; the working directory of scripts
 os.makedirs(WORKDIR, exist_ok=True)
 _GROUPS = []
-_SHOWN = []
+_SHOWN = []                         # plots displayed with .show()
+_SHOW = None                        # index of the one displayed last
+_NS = {}                            # namespace of the last script, shared with the prompt
+_SIG = None                         # what _GROUPS was made of, see _signature
+_NINPUT = 0
 _MAXCOLS = 24
 
 
 def _show(self, filename=None):
     """WebPlot.show() inside the workbench: display the plot in the viewer pane."""
-    if all(self is not p for p in _SHOWN):
-        _SHOWN.append(self)
-    return ''
+    global _SHOW
+    for i, g in enumerate(_SHOWN):
+        if g['plot'] is self:
+            _SHOW = i
+            return
+    _SHOW = len(_SHOWN)
+    label = self.options.get('title') or 'plot %d shown %s' % (
+        _SHOW + 1, 'at the prompt' if _NINPUT else 'by the script')
+    _SHOWN.append(dict(plot=self, label=label))
 
 
 _web.WebPlot.show = _show
+
+
+def _displayhook(value):
+    """Echo a value at the prompt; plots go to the viewer pane."""
+    if isinstance(value, _web.WebPlot):
+        value.show()
+    sys.__displayhook__(value)
+
+
+sys.displayhook = _displayhook
 
 
 def _ename(e):
@@ -559,31 +595,95 @@ def _clean_tb(e):
     return ''.join(tbe.format()), line
 
 
-def _viz_run(code):
-    global _GROUPS
-    ns = {'__name__': '__main__'}
-    sys.argv = [WORKDIR + '/script.py']
-    os.chdir(WORKDIR)
-    del _SHOWN[:]
+def _signature(groups):
+    """Changes when a mesh or a field is added, removed, replaced or modified in place."""
+    def crc(a):
+        return zlib.crc32(np.ascontiguousarray(a))
+
+    out = []
+    for g in groups:
+        fields = []
+        for name, spec in g['fields'].items():
+            b, a = spec if isinstance(spec, tuple) else (None, spec)
+            fields.append((name, None if b is None else _ename(b.elem), crc(a)))
+        out.append((g['label'], g['key'][1], type(g['mesh']).__name__,
+                    crc(g['mesh'].doflocs), crc(g['mesh'].t), fields))
+    return out
+
+
+def _execute(code, filename, mode):
+    """Run code in the namespace of the script; returns the error, its line and the time."""
     err, errline = None, None
-    linecache.cache['<editor>'] = (len(code), None, code.splitlines(True), '<editor>')
+    linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
     t0 = time.perf_counter()
     try:
-        exec(compile(code, '<editor>', 'exec'), ns)
+        tree = compile(code, filename, 'exec', ast.PyCF_ONLY_AST)
+        if mode == 'single':
+            tree = ast.Interactive(tree.body)       # echo the values of expressions
+        exec(compile(tree, filename, mode), _NS)
     except BaseException as e:   # noqa
         err, errline = _clean_tb(e)
     elapsed = time.perf_counter() - t0
-    sys.stdout.flush()
-    shown = [dict(plot=p, label=p.options.get('title') or 'plot %d shown by the script' % (i + 1))
-             for i, p in enumerate(_SHOWN)]
+    for fd, f in ((1, sys.stdout), (2, sys.stderr)):
+        try:
+            f.flush()
+            os.fsync(fd)            # also passes on a last line without a newline
+        except Exception:
+            pass
+    return err, errline, elapsed
+
+
+def _collect():
+    """Find what can be plotted; returns whether it changed, and the error if this failed."""
+    global _GROUPS, _SIG
     try:
-        _GROUPS = shown + _inspect(ns)
+        groups = _inspect(_NS)
+        sig = (len(_SHOWN), _signature(groups))
         ierr = None
     except Exception as e:
-        _GROUPS = shown
+        groups, sig = [], None
         ierr = ''.join(traceback.format_exception(type(e), e, e.__traceback__))
+    changed = sig is None or sig != _SIG
+    if changed:
+        _GROUPS, _SIG = _SHOWN + groups, sig
+    return changed, ierr
+
+
+def _viz_run(code):
+    global _NS, _SIG, _NINPUT
+    _NS = {'__name__': '__main__'}
+    _SIG, _NINPUT = None, 0
+    builtins.__dict__.pop('_', None)
+    sys.argv = [WORKDIR + '/script.py']
+    os.chdir(WORKDIR)
+    del _SHOWN[:]
+    err, errline, elapsed = _execute(code, '<editor>', 'exec')
+    _, ierr = _collect()
     return json.dumps(dict(error=err, errline=errline, elapsed=elapsed,
                            items=_public(_GROUPS), inspect_error=ierr))
+
+
+def _viz_complete(code):
+    try:
+        if codeop.compile_command(code, '<input>', 'exec') is None:
+            return False
+        body = ast.parse(code).body
+    except Exception:
+        return True                 # the error is reported when the input is run
+    # as in the Python prompt, a block of several lines is ended by an empty line
+    lines = code.split('\n')
+    block = bool(body) and (hasattr(body[-1], 'body') or hasattr(body[-1], 'cases'))
+    return not (block and len(lines) > 1 and lines[-1].strip())
+
+
+def _viz_repl(code):
+    global _NINPUT, _SHOW
+    _NINPUT += 1
+    _SHOW = None
+    err, _, _ = _execute(code, '<input %d>' % _NINPUT, 'single')
+    changed, ierr = _collect()
+    items = _public(_GROUPS) if changed or _SHOW is not None else None
+    return json.dumps(dict(error=err, items=items, show=_SHOW, inspect_error=ierr))
 
 
 def _viz_payload(idx, nrefs=-1):
@@ -612,6 +712,17 @@ function writeFiles(files) {
     pyodide.FS.mkdirTree(f.path.slice(0, f.path.lastIndexOf('/')) || '/');
     pyodide.FS.writeFile(f.path, new Uint8Array(f.data));
   }
+}
+
+// packages of the Pyodide distribution that the code imports (sympy, …);
+// meshio needs h5py for some mesh formats
+async function loadImports(src) {
+  try {
+    if (/\.(xdmf|xmf|h5|h5m|med|cgns)\b/i.test(src)) src += '\nimport h5py';
+    await pyodide.loadPackagesFromImports(src, {
+      messageCallback: (s) => { if (/^Loading /.test(s)) post({ type: 'note', text: s }); },
+    });
+  } catch (e) { /* the import fails in the script with a proper traceback */ }
 }
 
 async function handle(msg) {
@@ -657,16 +768,13 @@ async function handle(msg) {
       try { pyodide.FS.unlink(msg.path); } catch (e) { /* not there */ }
       post({ type: 'done', id: msg.id });
     } else if (msg.cmd === 'run') {
-      // packages of the Pyodide distribution that the script imports (sympy, …);
-      // meshio needs h5py for some mesh formats
-      try {
-        let src = msg.code;
-        if (/\.(xdmf|xmf|h5|h5m|med|cgns)\b/i.test(src)) src += '\nimport h5py';
-        await pyodide.loadPackagesFromImports(src, {
-          messageCallback: (s) => { if (/^Loading /.test(s)) post({ type: 'note', text: s }); },
-        });
-      } catch (e) { /* the import fails in the script with a proper traceback */ }
+      await loadImports(msg.code);
       post({ type: 'result', id: msg.id, json: vh._viz_run(msg.code) });
+    } else if (msg.cmd === 'complete') {
+      post({ type: 'result', id: msg.id, complete: vh._viz_complete(msg.code) });
+    } else if (msg.cmd === 'repl') {
+      await loadImports(msg.code);
+      post({ type: 'result', id: msg.id, json: vh._viz_repl(msg.code) });
     } else if (msg.cmd === 'payload') {
       post({ type: 'payload', id: msg.id, json: vh._viz_payload(msg.item, msg.nrefs) });
     }
@@ -1320,12 +1428,14 @@ function setBusy(b, text) {
   runBtn.disabled = b || !ready;
   stopBtn.hidden = !b;
   setStatus(b ? 'busy' : 'ready', b ? text : versionText);
+  if (!b && replQueued) setTimeout(submitRepl);
 }
 stopBtn.addEventListener('click', () => {
   worker.terminate();
   for (const p of pending.values()) p.reject(new Error('Stopped'));
   pending.clear();
   busy = false; stopBtn.hidden = true; runBtn.disabled = true;
+  replBox.hidden = true; replQueued = false;     // the variables are gone
   log('Stopped. Restarting Python…', 'err');
   startWorker();
 });
@@ -1356,8 +1466,85 @@ async function runScript() {
   if (res.inspect_error) log('Inspection failed:\n' + res.inspect_error, 'err');
   const nf = res.items.reduce((a, i) => a + i.fields.length, 0);
   log(`${res.error ? 'Failed' : 'Finished'} in ${res.elapsed.toFixed(3)} s · ${nf} plottable field${nf === 1 ? '' : 's'}`, res.error ? 'err' : 'ok');
+  replBox.hidden = false;
   setItems(res.items);
 }
+
+/* ----- prompt below the output: runs in the namespace the script left behind ----- */
+const replBox = $('repl'), replIn = $('replInput');
+const replHistory = [];
+let replPos = 0, replDraft = '';   // position in the history, and the input it was left from
+let replQueued = false;            // Enter was pressed while Python was busy
+
+function setRepl(text) {
+  replIn.value = text;
+  replIn.setSelectionRange(text.length, text.length);
+  fitRepl();
+}
+function fitRepl() {
+  replIn.style.height = 'auto';
+  replIn.style.height = replIn.scrollHeight + 'px';
+  replIn.scrollTop = replIn.scrollHeight;
+  con.scrollTop = con.scrollHeight;
+}
+function replNewline() {
+  const before = replIn.value.slice(0, replIn.selectionStart), line = before.slice(before.lastIndexOf('\n') + 1);
+  const ind = line.match(/^[ \t]*/)[0] + (/:\s*(#.*)?$/.test(line) ? '    ' : '');
+  replIn.setRangeText('\n' + ind, replIn.selectionStart, replIn.selectionEnd, 'end');
+  fitRepl();
+}
+async function submitRepl() {
+  if (replBox.hidden || !replIn.value.trim()) { replQueued = false; return; }
+  if (!ready || busy) { replQueued = true; return; }
+  replQueued = false;
+  const code = replIn.value;
+  setBusy(true, 'Running input…');
+  setRepl('');                     // what is typed from now on is the next input
+  let res = null;
+  try {
+    const { complete } = await call('complete', { code });
+    if (complete) {
+      const text = code.trimEnd();
+      if (replHistory[replHistory.length - 1] !== text) replHistory.push(text);
+      replPos = replHistory.length;
+      log('>>> ' + text.replace(/\n/g, '\n... '), 'in');
+      res = JSON.parse((await call('repl', { code: text })).json);
+    } else {
+      const typed = replIn.value;
+      setRepl(code);
+      replNewline();
+      setRepl(replIn.value + typed);
+    }
+  } catch (e) {
+    if (e.message === 'Stopped') return;
+    log(e.message, 'err');
+  }
+  setBusy(false);
+  if (!res) return;
+  if (res.error) log(res.error, 'err');
+  if (res.inspect_error) log('Inspection failed:\n' + res.inspect_error, 'err');
+  if (res.items) setItems(res.items, res.show);
+}
+replIn.addEventListener('input', () => { replQueued = false; fitRepl(); });
+replIn.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const v = replIn.value, s = replIn.selectionStart, sel = s !== replIn.selectionEnd;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    // Enter in the middle of several lines edits them
+    if (e.shiftKey || v.indexOf('\n', s) >= 0) replNewline(); else submitRepl();
+  } else if (e.key === 'Tab' && !e.shiftKey && v.includes('\n')) {
+    e.preventDefault();
+    replIn.setRangeText('    ', s, replIn.selectionEnd, 'end');
+  } else if (e.key === 'ArrowUp' && !sel && !v.slice(0, s).includes('\n') && replPos > 0) {
+    e.preventDefault();
+    if (replPos === replHistory.length) replDraft = v;
+    setRepl(replHistory[--replPos]);
+  } else if (e.key === 'ArrowDown' && !sel && v.indexOf('\n', s) < 0 && replPos < replHistory.length) {
+    e.preventDefault();
+    setRepl(++replPos === replHistory.length ? replDraft : replHistory[replPos]);
+  }
+});
 
 /* =====================================================================
    Viewer: skfem.visuals.web
@@ -1419,7 +1606,9 @@ function showPlot(plot, item) {
   else handle = SkfemViewer.mount(viewerHost, plot.data, options);
   $('rendererLbl').textContent = handle.renderer;
 }
-function setItems(list) {
+/* show: id of the plot to display; by default the one chosen last */
+function setItems(list, show) {
+  const current = items.find((i) => String(i.id) === dataSel.value);
   items = list;
   dataSel.innerHTML = '';
   if (!list.length) {
@@ -1433,7 +1622,8 @@ function setItems(list) {
     const nf = it.fields.length;
     dataSel.add(new Option(`${it.label} · ${it.mesh}, ${it.nelements.toLocaleString()} elements · ${nf ? nf + ' field' + (nf === 1 ? '' : 's') : 'mesh only'}`, it.id));
   }
-  const pick = list.find((i) => i.label === lastPlot) || list.find((i) => i.fields.length) || list[0];
+  const pick = (show !== undefined && (list.find((i) => i.id === show) || (current && list.find((i) => i.label === current.label))))
+    || list.find((i) => i.label === lastPlot) || list.find((i) => i.fields.length) || list[0];
   dataSel.value = String(pick.id);
   loadItem();
 }
